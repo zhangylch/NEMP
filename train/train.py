@@ -11,11 +11,12 @@ import dataloader.dataloader as dataloader
 import dataloader.cudaloader as cudaloader
 import src.print_info as print_info
 import optax
+from flax import nnx
 from src.print_params import print_params
 from src.save_checkpoint import save_checkpoint, restore_checkpoint
 from jax import vmap, jit
 from optax import tree_utils as otu
-from src.data_config import ModelConfig
+from src.data_config import ModelConfig, checkpoint_config
 from src.jax_sharding import device_put_pmap_replicated, get_jax_devices
 from dataclasses import replace, asdict
 import json
@@ -43,7 +44,7 @@ def train(params, ema_params, config, optim, opt_state, lr_state, schedule_fn, v
             def body(i, carry):
                 params, opt_state, ema_params, scale, weight, coor, cell, disp_cell, neighlist, celllist, shiftimage, center_factor, species, numatoms, abprop, loss_fn = carry
                 inabprop = (iabprop[i] for iabprop in abprop)
-                loss, grads = value_and_grad_fn(params, coor[i], cell[i], disp_cell[i], neighlist[i], celllist[i], shiftimage[i], center_factor[i], species[i], numatoms[i], inabprop, weight)
+                (_, loss), grads = value_and_grad_fn(params, coor[i], cell[i], disp_cell[i], neighlist[i], celllist[i], shiftimage[i], center_factor[i], species[i], numatoms[i], inabprop, weight)
                 grads = zero_nonfinite_gradients(grads)
                 grads = jax.lax.pmean(grads, axis_name="train_GPUs")
                 grads = zero_nonfinite_gradients(grads)
@@ -130,7 +131,8 @@ def train(params, ema_params, config, optim, opt_state, lr_state, schedule_fn, v
             )
             
             if restored is not None:
-                start_step, params, ema_params, _, _ = restored
+                start_step, params, ema_params, _, restored_config = restored
+                checkpoint_config(restored_config, full_config)
                 opt_state = optim.init(params)
                 params = device_put_pmap_replicated(params, devices)
                 ema_params = device_put_pmap_replicated(ema_params, devices)
@@ -175,8 +177,7 @@ with open("full_config.json", "w") as f:
 ntrain = full_config.ntrain
 nval = data_load.nval
 nspec = data_load.nspec
-reduce_spec = jnp.array(data_load.reduce_spec)
-com_spec = jnp.array(data_load.com_spec)
+species_capacity = data_load.species_capacity
 force_std = data_load.std
 
 nprop = 1
@@ -203,11 +204,11 @@ coor, cell, neighlist, celllist, shiftimage, center_factor, species, numatoms, a
 initdata = (coor[0], cell[0], jnp.zeros_like(cell[0]), neighlist[0], celllist[0], shiftimage[0], center_factor[0], species[0])
 
 #=================================================Equi MPNN===================================================================
-config = ModelConfig(nspec=nspec, emb_nl=full_config.emb_nl, MP_nl=full_config.MP_nl, radial_nl=full_config.radial_nl, out_nl=full_config.out_nl, reduce_spec=reduce_spec, com_spec=com_spec, index_l=index_l, initbias_neigh=initbias_neigh, cutoff=full_config.cutoff, npaircode=full_config.npaircode, nradial=full_config.nradial, nwave=full_config.nwave, rmaxl=rmaxl, prmaxl=prmaxl, MP_loop=full_config.MP_loop, pn=full_config.pn, tp_method=full_config.tp_method, tp_mode=full_config.tp_mode, use_norm=full_config.use_norm, use_bias=full_config.use_bias, std=force_std, cst=1.67462)
+config = ModelConfig(nspec=nspec, species_capacity=species_capacity, emb_nl=full_config.emb_nl, MP_nl=full_config.MP_nl, radial_nl=full_config.radial_nl, out_nl=full_config.out_nl, index_i1=index_i1, index_i2=index_i2, ens_cg=ens_cg, index_add=index_add, index_den=index_den, index_squ=index_squ, count_l=count_l, num_cg=num_cg, index_l=index_l, initbias_neigh=initbias_neigh, cutoff=full_config.cutoff, nemb=full_config.nemb, nradial=full_config.nradial, nwave=full_config.nwave, rmaxl=rmaxl, prmaxl=prmaxl, MP_loop=full_config.MP_loop, pn=full_config.pn, coeff_conv_kernel_size=full_config.coeff_conv_kernel_size, coeff_conv_layers=full_config.coeff_conv_layers, use_norm=full_config.use_norm, use_bias=full_config.use_bias, std=force_std, cst=1.67462)
 
 model = MPNN.MPNN(config)
 
-params_rng = {"params": key[1]}
+params_rng = nnx.Rngs(key[1])
 
 params = model.init(params_rng, *initdata)
 
@@ -253,10 +254,13 @@ def make_gradient(energy_model):
             nnpot, = nnprop
             loss = jnp.sum(jnp.square((abpot - nnpot) / numatoms)) * weight[0]
         
-        return loss
+        # Real structures have consecutive IDs starting at zero.
+        ngraphs = jnp.max(jnp.where(center_factor > 0, celllist + 1, 0))
+        mean_count = jax.lax.pmean(ngraphs.astype(loss.dtype), axis_name="train_GPUs")
+        return loss / jnp.where(mean_count > 0, mean_count, 1), loss
 
 
-    return jax.value_and_grad(wf_loss)
+    return jax.value_and_grad(wf_loss, has_aux=True)
         
 value_and_grad_fn = make_gradient(pes_model)
 
@@ -322,7 +326,8 @@ if full_config.restart:
     )
 
     if restored is not None:
-        start_step, params, ema_params, _, _ = restored
+        start_step, params, ema_params, _, restored_config = restored
+        checkpoint_config(restored_config, full_config)
         opt_state = optim.init(params)
         params = device_put_pmap_replicated(params, devices)
         ema_params = device_put_pmap_replicated(ema_params, devices)

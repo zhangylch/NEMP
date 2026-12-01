@@ -7,10 +7,9 @@ from ase.calculators.calculator import Calculator
 import numpy as np
 import ase.calculators.nemp.MPNN as MPNN
 from ase.calculators.nemp.convert_type import convert_dtype
-from ase.calculators.nemp.data_config import ModelConfig, checkpoint_tp_config
+from ase.calculators.nemp.data_config import ModelConfig, checkpoint_config
 from ase.calculators.nemp.read_json import load_config
 from ase.calculators.nemp.save_checkpoint import restore_checkpoint
-import orbax.checkpoint as oc
 from ase.calculators.calculator import (Calculator, all_changes,
                                         PropertyNotImplementedError)
 
@@ -50,28 +49,29 @@ class NEMP(Calculator):
         self.getneigh = getneigh
         self.shifts = None
         self.neighlist = None
-        self.species = None
+        self.species = initatoms.get_atomic_numbers().astype(self.int_dtype)
         self.disp_cell = jnp.zeros((3,3))
         self.pbc = np.array(pbc, dtype=self.int_dtype)
         self.old_positions = initatoms.get_positions()
         self.properties = properties
         self.cut_neigh = self._cut_neigh()
-        self.maxneigh = int(full_config.maxneigh_per_node * self.old_positions.shape[0])
-        self.ghostneigh = skin_neigh + self.maxneigh
+        self.maxneigh_per_node = full_config.maxneigh_per_node
+        self.skin_neigh = skin_neigh
+        self.maxneigh = int(self.maxneigh_per_node * self.old_positions.shape[0])
+        self.ghostneigh = self.skin_neigh + self.maxneigh
 
         # load params 
         devices = jax.local_devices()
         checkpoint_data = restore_checkpoint(ckpath, devices)
         restored_step, params, ema_params, opt_state, model_config = checkpoint_data
         model_config = convert_dtype(model_config, jnp_dtype=full_config.jnp_dtype)
-        model_config = checkpoint_tp_config(model_config, full_config)
+        model_config = checkpoint_config(model_config, full_config)
         config = ModelConfig(**model_config)
-        model = MPNN.MPNN(config)
         self.params = stop_grad(ema_params, self.jnp_dtype)
 
         #initialize the model
         cart = self.initialize_system(initatoms)
-        self.center_factor = jnp.ones(self.species.shape[0])
+        self.center_factor = jnp.ones(self.species.shape[0], dtype=self.jnp_dtype)
         self.cell=jnp.array(np.array(initatoms.get_cell().astype(self.np_dtype)))
         self.inv_cell = jnp.linalg.inv(self.cell)
         positions = initatoms.get_positions()
@@ -79,25 +79,25 @@ class NEMP(Calculator):
         positions, distvec,  skin_judge, neighlist, shifts = self.cut_neigh(positions, self.cell, self.neighlist, self.shifts, jnp.zeros((self.ghostneigh, 3)))
         self.skin_judge = skin_judge
         self.old_distvec = distvec
-        key = jax.random.PRNGKey(0)
-        params_rng = {"params": key}
-        data = (positions, self.cell, self.disp_cell, neighlist, shifts, self.center_factor, self.species)
-        tmp_params = model.init(params_rng, *data)
-        
+        self._set_model(config, self.species)
 
-        if 'forces' in properties and 'stress' not in properties:
-            def get_e_f(params, coor, cell, disp_cell, neighlist, shiftimage, center_factor, species):
-                ene, force = jax.value_and_grad(model.apply, argnums=1)(params, coor, cell, disp_cell, neighlist, shiftimage, center_factor, species)
+    def _set_model(self, config, species):
+        model = MPNN.MPNN(config, species)
+        self.config = model.config
+        self.species = np.array(species, dtype=self.int_dtype, copy=True)
+        if 'forces' in self.properties and 'stress' not in self.properties:
+            def get_e_f(params, coor, cell, disp_cell, neighlist, shiftimage, center_factor):
+                ene, force = jax.value_and_grad(model.apply, argnums=1)(params, coor, cell, disp_cell, neighlist, shiftimage, center_factor)
                 return ene, -force
             self.pes = jax.jit(get_e_f)
-        elif 'stress' in properties:
-            def get_e_f_s(params, coor, cell, disp_cell, neighlist, shiftimage, center_factor, species):
-                ene, (force, stress) = jax.value_and_grad(model.apply, argnums=[1, 3])(params, coor, cell, disp_cell, neighlist, shiftimage, center_factor, species)
+        elif 'stress' in self.properties:
+            def get_e_f_s(params, coor, cell, disp_cell, neighlist, shiftimage, center_factor):
+                ene, (force, stress) = jax.value_and_grad(model.apply, argnums=[1, 3])(params, coor, cell, disp_cell, neighlist, shiftimage, center_factor)
                 return ene, -force, stress
             self.pes = jax.jit(get_e_f_s)
         else:
-            def get_energy(params, coor, cell, disp_cell, neighlist, shiftimage, center_factor, species):
-                return model.apply(params, coor, cell, disp_cell, neighlist, shiftimage, center_factor, species),
+            def get_energy(params, coor, cell, disp_cell, neighlist, shiftimage, center_factor):
+                return model.apply(params, coor, cell, disp_cell, neighlist, shiftimage, center_factor),
             self.pes = jax.jit(get_energy)
 
         
@@ -112,7 +112,6 @@ class NEMP(Calculator):
 
         self.neighlist= jax.device_put(neighlist.astype(self.int_dtype))
         self.shifts = jax.device_put(shifts.T.astype(self.np_dtype))
-        self.species = jax.device_put(atoms.get_atomic_numbers().astype(self.int_dtype))
         return cart.T
         
     def _cut_neigh(self):
@@ -130,8 +129,21 @@ class NEMP(Calculator):
     def calculate(self, atoms=None, properties=None, system_changes=all_changes):
             
         Calculator.calculate(self, atoms, properties, system_changes)
-        
-        
+        if atoms is None:
+            atoms = self.atoms
+        if "numbers" in system_changes:
+            numbers = atoms.get_atomic_numbers()
+            if not np.array_equal(numbers, self.species):
+                size_changed = numbers.size != self.species.size
+                self._set_model(self.config, numbers)
+                if size_changed:
+                    self.center_factor = jnp.ones(numbers.size, dtype=self.jnp_dtype)
+                    self.maxneigh = int(self.maxneigh_per_node * numbers.size)
+                    self.ghostneigh = self.skin_neigh + self.maxneigh
+                    self.cut_neigh = self._cut_neigh()
+                    self.old_distvec = jnp.zeros((self.ghostneigh, 3), dtype=self.jnp_dtype)
+                    self.skin_judge = True
+
         if "cell" in system_changes:
             self.inv_cell = jnp.linalg.inv(self.cell)
 
@@ -147,7 +159,7 @@ class NEMP(Calculator):
         if self.skin_judge:
             self.old_distvec = distvec
 
-        results = self.pes(self.params, positions, self.cell, self.disp_cell, neighlist, shifts, self.center_factor, self.species)
+        results = self.pes(self.params, positions, self.cell, self.disp_cell, neighlist, shifts, self.center_factor)
         results = jax.device_get(jax.lax.stop_gradient(results))
         
 

@@ -40,7 +40,6 @@ class JsonConfig:
     decay_factor: float = field(default=0.5)
     
     ckpath: str = field(default=os.getcwd()+"/ckpt_dir/")
-    ckpath_cpu: str = field(default=os.getcwd()+"/ckpt_dir_cpu/")
     datafolder: str = field(default="/data1/home/hhu17/zyl/data/Equi-EANN/3BPA/date/dataset_3BPA/train_300K.xyz")
     #======= electron sample============
     weight_decay: float = field(default=1e-9)
@@ -48,15 +47,15 @@ class JsonConfig:
     cutoff: float = field(default=5.0)
     node_cap: float = field(default=1.0)
     edge_cap: float = field(default=1.0)
-    npaircode: int = field(default=32)
+    nemb: int = field(default=32)
     max_l: int = field(default=3)
     pmax_l: int = field(default=2)
     nwave: int = field(default=64)
     nradial: int = field(default=64)
     maxneigh_per_node: int = field(default=26)
     MP_loop: int = field(default=3)
-    tp_method: str = field(default='custom')
-    tp_mode: str = field(default='full')
+    coeff_conv_kernel_size: int = field(default=3)
+    coeff_conv_layers: int = field(default=2)
     
     emb_nl: List[Any] = field(default_factory = lambda: [1, 64, 2, True])
     radial_nl: List[Any] = field(default_factory = lambda: [1, 64, 2, True])

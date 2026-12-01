@@ -10,8 +10,8 @@ import threading
 import queue
 import time
 from functools import partial
-import orbax.checkpoint as oc
-from src.data_config import ModelConfig, checkpoint_tp_config
+from src.save_checkpoint import restore_checkpoint
+from src.data_config import ModelConfig, checkpoint_config
 from src.read_json import load_config
 from ASE.nemp.convert_type import convert_dtype
 import inference_model.MPNN as MPNN
@@ -87,7 +87,7 @@ key = random.PRNGKey(0)
 positions = atoms.get_positions()
 cell = np.array(atoms.get_cell())
 disp_cell = jnp.zeros((3,3))
-species = jnp.array(atoms.get_atomic_numbers().astype(int_dtype))
+species = atoms.get_atomic_numbers().astype(int_dtype)
 masses = jnp.array(atoms.get_masses().astype(float_dtype))
 center_factor = jnp.ones(species.shape[0])
 cell_gpu = jnp.array(cell)
@@ -96,24 +96,19 @@ cell_gpu = jnp.array(cell)
 displacement_fn, shift_fn = space.periodic(cell.diagonal())
 
 #====load model======================================================
-if jax.default_backend() == 'gpu':
-    ckpath = full_config.ckpath
-else:
-    ckpath = full_config.ckpath_cpu
-
-options = oc.CheckpointManagerOptions()
-ckpt = oc.CheckpointManager(ckpath, options=options)
-step = ckpt.latest_step()
-restored = ckpt.restore(step)
-params = restored["params"]
-params = stop_grad(params)
-model_config = restored["config"]
+ckpath = full_config.ckpath
+restored = restore_checkpoint(ckpath, jax.local_devices())
+if restored is None:
+    raise FileNotFoundError(f"No checkpoint found in {ckpath}")
+step, params, ema_params, opt_state, model_config = restored
+params = stop_grad(ema_params)
 model_config = convert_dtype(model_config, jnp_dtype=full_config.jnp_dtype)
-model_config = checkpoint_tp_config(model_config, full_config)
+model_config = checkpoint_config(model_config, full_config)
 
 config = ModelConfig(**model_config)
 
-model = MPNN.MPNN(config)
+model = MPNN.MPNN(config, species).with_params(params)
+species_tables = model.species_tables()
 
 neigh_fn = build_neigh.Neighlist(cutoff=full_config.cutoff, skin=skin, maxneigh=maxneigh, skin_neigh=skin_neigh, pbc=[1, 1, 1], getneigh=getneigh, jnp_dtype=full_config.jnp_dtype)
 
@@ -123,7 +118,7 @@ neighlist = jnp.array(neighlist)
 
 def energy_fn(positions, neighlist=neighlist):
     cut_neighlist, cut_shifts = neigh_fn.cut_neigh(positions, cell_gpu, neighlist)
-    return model.apply(params, positions, cell_gpu, disp_cell, jax.lax.stop_gradient(cut_neighlist), jax.lax.stop_gradient(cut_shifts), center_factor, species)
+    return model(positions, cell_gpu, disp_cell, jax.lax.stop_gradient(cut_neighlist), jax.lax.stop_gradient(cut_shifts), center_factor, species_tables=species_tables)
 
 init_fn, apply_fn = simulate.nvt_nose_hoover(energy_fn, shift_fn, time_step, target_temp, tau=tau)
 

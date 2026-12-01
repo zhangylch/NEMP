@@ -76,12 +76,13 @@ class Dataloader():
         else:
             self.std = 1.0
  
-        #  statical over species
-        reduce_spec = np.unique(expand_species)
+        # Count real atoms across training and validation before batch padding.
+        structure_species = [np.unique(np.asarray(spec)[:natoms])
+                             for spec, natoms in zip(species, self.numatoms)]
+        reduce_spec = np.unique(np.concatenate(structure_species))
         self.nspec = reduce_spec.shape[0]
+        self.species_capacity = int(min(self.nspec, self.batchsize * max(spec.size for spec in structure_species)))
         self.reduce_spec = reduce_spec.astype(self.float_dtype)
-        x, y = np.meshgrid(self.reduce_spec, self.reduce_spec)
-        self.com_spec = np.stack([y.ravel(), x.ravel()], axis=1).astype(self.float_dtype)
        
  
         if Fshuffle:
@@ -102,6 +103,7 @@ class Dataloader():
          
         print("initpot = {} \n".format(initpot))
         print("reduce_spec = {} \n".format(self.reduce_spec))
+        print("species_capacity = {} \n".format(self.species_capacity))
       
     def __iter__(self):
         self.ipoint = 0

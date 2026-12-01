@@ -2,6 +2,52 @@ import numpy as np
 import functools
 import math
 
+
+def contract_sph(rmaxl, prmaxl, dtype=None):
+    """Prepare the sparse CG indices used by params and saved in ModelConfig."""
+    import jax.numpy as jnp
+
+    if not 1 <= prmaxl <= rmaxl:
+        raise ValueError("Expected 1 <= prmaxl <= rmaxl.")
+    index_i1, index_i2, cg_array = [], [], []
+    index_den, index_add, index_squ = [], [], []
+    count_l = np.zeros(prmaxl)
+    num_cg, num_den = 0, 0
+    for lf in range(prmaxl):
+        for li1 in range(rmaxl):
+            low = abs(li1 - lf)
+            up = min(prmaxl, li1 + lf + 1)
+            for li2 in range(low, up):
+                if (li1 + li2 + lf) % 2 != 0:
+                    continue
+                cg = clebsch_gordan(li1, li2, lf)
+                count_l[lf] += 1
+                for mf in range(2 * lf + 1):
+                    index_squ.append(num_cg)
+                    for mi1 in range(2 * li1 + 1):
+                        for mi2 in range(2 * li2 + 1):
+                            if abs(cg[mi1, mi2, mf]) > 1e-12:
+                                index_i1.append(li1 * li1 + mi1)
+                                index_i2.append(li2 * li2 + mi2)
+                                cg_array.append(cg[mi1, mi2, mf])
+                                index_den.append(num_den)
+                                index_add.append(lf * lf + mf)
+                    num_den += 1
+                num_cg += 1
+
+    index_l = np.repeat(np.arange(rmaxl), 2 * np.arange(rmaxl) + 1)
+    return dict(
+        index_i1=jnp.asarray(index_i1, dtype=jnp.int32),
+        index_i2=jnp.asarray(index_i2, dtype=jnp.int32),
+        ens_cg=jnp.asarray(cg_array, dtype=dtype),
+        index_den=jnp.asarray(index_den, dtype=jnp.int32),
+        index_add=jnp.asarray(index_add, dtype=jnp.int32),
+        index_squ=jnp.asarray(index_squ, dtype=jnp.int32),
+        index_l=jnp.asarray(index_l, dtype=jnp.int32),
+        count_l=jnp.asarray(count_l, dtype=dtype),
+        num_cg=num_cg,
+    )
+
 # copy form e3nn https://github.com/e3nn/e3nn-jax/blob/main/e3nn_jax/_src  to get the cg coeffcients for real speherical harmonic expansion
 
 def _su2_cg(idx1, idx2, idx3):

@@ -2,6 +2,7 @@
 
 import sys
 import numpy as np
+from dataclasses import replace
 from src.read_json import load_config
 from src.gpu_sel import gpu_sel
 
@@ -14,7 +15,7 @@ import dataloader.cudaloader as cudaloader
 import jax
 import jax.numpy as jnp
 from src.save_checkpoint import restore_checkpoint
-from src.data_config import ModelConfig, checkpoint_tp_config
+from src.data_config import ModelConfig, checkpoint_config
 from src.jax_sharding import device_put_pmap_replicated, get_jax_devices
 
 # Configure JAX precision.
@@ -41,6 +42,7 @@ elif full_config.force_table:
     nprop = 2
     prop_length = jnp.array(np.array([ntrain, nforce]))
 
+species_capacity = data_load.species_capacity
 data_load = cudaloader.CudaDataLoader(data_load, queue_size=full_config.queue_size)
 
 
@@ -54,8 +56,8 @@ if restored is not None:
     start_step, params, ema_params, opt_state, model_config = restored
 
 #==============================Equi MPNN==============================================================
-model_config = checkpoint_tp_config(model_config, full_config)
-config = ModelConfig(**model_config)
+model_config = checkpoint_config(model_config, full_config)
+config = replace(ModelConfig(**model_config), species_capacity=species_capacity)
 
 model = MPNN.MPNN(config)
 
