@@ -46,7 +46,7 @@ def train(params, ema_params, config, optim, opt_state, lr_state, schedule_fn, v
                 inabprop = (iabprop[i] for iabprop in abprop)
                 (_, loss), grads = value_and_grad_fn(params, coor[i], cell[i], disp_cell[i], neighlist[i], celllist[i], shiftimage[i], center_factor[i], species[i], numatoms[i], inabprop, weight)
                 grads = zero_nonfinite_gradients(grads)
-                grads = jax.lax.pmean(grads, axis_name="train_GPUs")
+                grads = jax.lax.psum(grads, axis_name="train_GPUs")
                 grads = zero_nonfinite_gradients(grads)
                 updates, opt_state = optim.update(grads, opt_state, params)
                 updates = otu.tree_scalar_mul(scale, updates)
@@ -256,8 +256,8 @@ def make_gradient(energy_model):
         
         # Real structures have consecutive IDs starting at zero.
         ngraphs = jnp.max(jnp.where(center_factor > 0, celllist + 1, 0))
-        mean_count = jax.lax.pmean(ngraphs.astype(loss.dtype), axis_name="train_GPUs")
-        return loss / jnp.where(mean_count > 0, mean_count, 1), loss
+        total_count = jax.lax.psum(ngraphs, axis_name="train_GPUs")
+        return loss / jnp.where(total_count > 0, total_count, 1), loss
 
 
     return jax.value_and_grad(wf_loss, has_aux=True)
