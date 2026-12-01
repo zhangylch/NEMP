@@ -49,6 +49,7 @@
     "MP_loop": 3,
     "coeff_conv_kernel_size": 3,
     "coeff_conv_layers": 2,
+    "Conv_nl": [2, 128, 2, false],
     "emb_nl": [
         2,
         128,

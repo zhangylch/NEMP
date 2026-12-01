@@ -88,6 +88,18 @@ class ConditionalCoefficientTests(unittest.TestCase):
         loaded = ModelConfig(**compatible)
         self.assertEqual((loaded.coeff_conv_kernel_size, loaded.coeff_conv_layers), (3, 2))
 
+    def test_independent_kernel_network(self):
+        config = replace(_config(), Conv_nl=[2, 7, 1, False])
+        model = MPNN(config, rngs=nnx.Rngs(11))
+        self.assertEqual(len(model.coeff_kernel_nn.blocks), 2)
+        self.assertEqual(model.coeff_kernel_nn.features, 7)
+        self.assertEqual(model.scale_nn.features, config.emb_nl[1])
+        self.assertEqual(ModelConfig(**asdict(config)).Conv_nl, config.Conv_nl)
+        linear = replace(config, Conv_nl=[0, 7, 0, True])
+        self.assertTrue(MPNN(linear, rngs=nnx.Rngs(11)).coeff_kernel_nn.use_linear)
+        with self.assertRaisesRegex(ValueError, "Conv_nl"):
+            checkpoint_config(asdict(config), linear)
+
     def test_species_conditioning_and_state_reuse(self):
         config = _config()
         model = MPNN(config, rngs=nnx.Rngs(11))

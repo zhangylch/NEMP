@@ -57,6 +57,7 @@ class JsonConfig:
     coeff_conv_kernel_size: int = field(default=3)
     coeff_conv_layers: int = field(default=2)
     
+    Conv_nl: List[Any] | None = None
     emb_nl: List[Any] = field(default_factory = lambda: [1, 64, 2, True])
     radial_nl: List[Any] = field(default_factory = lambda: [1, 64, 2, True])
     MP_nl: List[Any] = field(default_factory = lambda: [1, 64, 0, True])

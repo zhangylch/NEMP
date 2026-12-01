@@ -52,7 +52,12 @@ class MPNN(nnx.Module):
             rngs=rngs,
         )
         self.scale_nn = MLP.MLP(in_features=config.nemb, num_output=2, use_bias=True, bias_init_value=jnp.array([1.0, 0.0], dtype=dtype), **coeff_kwargs)
-        self.coeff_kernel_nn = MLP.MLP(in_features=2 * config.nemb, num_output=nkernel, use_bias=True, **coeff_kwargs)
+        self.coeff_kernel_nn = MLP.MLP(
+            in_features=2 * config.nemb, num_output=nkernel,
+            num_blocks=config.Conv_nl[0], features=config.Conv_nl[1],
+            layers_per_block=config.Conv_nl[2], use_linear=config.Conv_nl[3],
+            use_bias=True, cst=config.cst, dtype=dtype, rngs=rngs,
+        )
 
         self.neighcoeffnn = MLP.MLP(
             in_features=2,

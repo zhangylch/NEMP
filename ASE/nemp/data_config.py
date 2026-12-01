@@ -11,6 +11,10 @@ def checkpoint_config(model_config, full_config):
     for name in ('coeff_conv_kernel_size', 'coeff_conv_layers'):
         if model_config[name] != getattr(full_config, name):
             raise ValueError(f"Checkpoint {name} does not match full_config.")
+    requested = getattr(full_config, 'Conv_nl', None)
+    saved = model_config.get('Conv_nl') or [*model_config['emb_nl'][:3], False]
+    if requested is not None and list(requested) != list(saved):
+        raise ValueError("Checkpoint Conv_nl does not match full_config.")
     return model_config
 
 
@@ -51,7 +55,13 @@ class ModelConfig:
     coeff_conv_kernel_size: int = 3
     coeff_conv_layers: int = 2
 
+    Conv_nl: Optional[Sequence[Union[int, bool]]] = None
+
     def __post_init__(self):
+        if self.Conv_nl is None:
+            self.Conv_nl = [*self.emb_nl[:3], False]
+        if len(self.Conv_nl) != 4:
+            raise ValueError("Conv_nl expects [num_blocks, features, layers_per_block, use_linear].")
         if self.species_capacity is None:
             self.species_capacity = self.nspec
         for name in ('coeff_conv_kernel_size', 'coeff_conv_layers', 'species_capacity'):
